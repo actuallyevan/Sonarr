@@ -3,13 +3,11 @@ name: Build
 on:
   push:
     branches:
-      - develop
       - main
     paths-ignore:
       - "src/Sonarr.Api.*/openapi.json"
   pull_request:
     branches:
-      - develop
       - main
     paths-ignore:
       - "src/NzbDrone.Core/Localization/Core/**"
