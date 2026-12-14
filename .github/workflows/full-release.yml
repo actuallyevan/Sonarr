@@ -45,7 +45,8 @@ jobs:
           UPSTREAM_TAG=$(git tag --points-at "$UPSTREAM_TAG" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
           UPSTREAM_VERSION="${UPSTREAM_TAG#v}"
 
-          LATEST_REV=$(git tag -l "v${UPSTREAM_VERSION}.*" | sed "s/^v${UPSTREAM_VERSION}\.//" | grep -E '^[0-9]+$' | sort -n | tail -n 1)
+          # sed -n instead of grep: no earlier fork tags is normal and must not fail under pipefail
+          LATEST_REV=$(git tag -l "v${UPSTREAM_VERSION}.*" | sed -n "s/^v${UPSTREAM_VERSION//./\\.}\.\([0-9][0-9]*\)$/\1/p" | sort -n | tail -n 1)
           NEXT_REV=$(( ${LATEST_REV:-0} + 1 ))
 
           FORK_VERSION="${UPSTREAM_VERSION}.${NEXT_REV}"
