@@ -8,6 +8,9 @@ on:
         required: true
         default: main
 
+concurrency:
+  group: full-release
+
 permissions:
   contents: write
   packages: write
@@ -22,7 +25,7 @@ jobs:
       fork_tag: ${{ steps.version.outputs.fork_tag }}
     steps:
       - name: Check out
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.branch }}
           fetch-depth: 0
@@ -33,13 +36,19 @@ jobs:
         run: |
           git fetch --tags origin
 
-          UPSTREAM_TAG=$(git describe --tags --abbrev=0 --exclude "*-*" 2>/dev/null || echo "v0.0.0.0")
+          # Nearest upstream tag: 4-part versions only (fork tags have 5 parts, legacy fork tags have a -N suffix)
+          if ! UPSTREAM_TAG=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*' --exclude 'v*.*.*.*.*'); then
+            echo "::error::Could not find an upstream release tag on ${{ inputs.branch }}"
+            exit 1
+          fi
+          # Upstream sometimes puts several version tags on one commit; the highest is the published release
+          UPSTREAM_TAG=$(git tag --points-at "$UPSTREAM_TAG" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
           UPSTREAM_VERSION="${UPSTREAM_TAG#v}"
 
-          LATEST_REV=$(git tag -l "v${UPSTREAM_VERSION}-*" | sed "s/^v${UPSTREAM_VERSION}-//" | sort -n | tail -n 1)
+          LATEST_REV=$(git tag -l "v${UPSTREAM_VERSION}.*" | sed "s/^v${UPSTREAM_VERSION}\.//" | grep -E '^[0-9]+$' | sort -n | tail -n 1)
           NEXT_REV=$(( ${LATEST_REV:-0} + 1 ))
 
-          FORK_VERSION="${UPSTREAM_VERSION}-${NEXT_REV}"
+          FORK_VERSION="${UPSTREAM_VERSION}.${NEXT_REV}"
           FORK_TAG="v${FORK_VERSION}"
 
           git config user.name "github-actions[bot]"
@@ -47,7 +56,7 @@ jobs:
           git tag "$FORK_TAG"
           git push origin "$FORK_TAG"
 
-          echo "upstream_version=$UPSTREAM_VERSION" >> "$GITHUB_OUTPUT"
+          echo "Tagged $FORK_TAG (upstream $UPSTREAM_TAG) at $(git rev-parse HEAD)"
           echo "fork_version=$FORK_VERSION" >> "$GITHUB_OUTPUT"
           echo "fork_tag=$FORK_TAG" >> "$GITHUB_OUTPUT"
 
@@ -66,5 +75,42 @@ jobs:
     uses: ./.github/workflows/push-docker-image.yml
     with:
       branch: ${{ inputs.branch }}
-      fork_version: ${{ needs.prepare-release.outputs.fork_version }}
+      fork_tag: ${{ needs.prepare-release.outputs.fork_tag }}
     secrets: inherit
+
+  cleanup-tag:
+    name: Remove Unpublished Tag
+    needs: [prepare-release, publish-binaries, push-docker-image]
+    if: ${{ always() && needs.prepare-release.result == 'success' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete tag if nothing was published
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare-release.outputs.fork_tag }}
+          VERSION: ${{ needs.prepare-release.outputs.fork_version }}
+        run: |
+          # Keep the tag if anything was published under it, so "Re-run failed jobs" can finish the release.
+          # Delete it otherwise, so the next Full Release reuses the same version.
+          if OUT=$(gh api "repos/${REPO}/releases/tags/${TAG}" 2>&1); then
+            echo "GitHub release $TAG exists; keeping tag. Re-run the failed jobs to finish the release."
+            exit 0
+          elif ! grep -q 'HTTP 404' <<< "$OUT"; then
+            echo "::error::Could not check for release $TAG; keeping tag: $OUT"
+            exit 1
+          fi
+
+          IMAGE="ghcr.io/${REPO,,}:${VERSION}"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          if OUT=$(docker manifest inspect "$IMAGE" 2>&1); then
+            echo "Image $IMAGE exists; keeping tag. Re-run the failed jobs to finish the release."
+            exit 0
+          elif ! grep -qiE 'manifest unknown|not found' <<< "$OUT"; then
+            echo "::error::Could not check for image $IMAGE; keeping tag: $OUT"
+            exit 1
+          fi
+
+          echo "Nothing was published for $TAG; deleting the tag. Start a new Full Release run (not a re-run)."
+          gh api --method DELETE "repos/${REPO}/git/refs/tags/${TAG}"

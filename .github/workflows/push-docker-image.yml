@@ -7,6 +7,9 @@ on:
         description: 'Branch name the release is built from'
         required: true
         default: main
+      fork_tag:
+        description: 'Fork release tag to build (defaults to the newest fork tag on the branch)'
+        required: false
   workflow_call:
     inputs:
       branch:
@@ -14,7 +17,7 @@ on:
         required: true
         type: string
         default: main
-      fork_version:
+      fork_tag:
         type: string
         required: false
   workflow_run:
@@ -35,9 +38,9 @@ jobs:
       IMAGE_NAME: ghcr.io/${{ github.repository }}
     steps:
       - name: Check out
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.workflow_run.head_sha || inputs.branch }}
+          ref: ${{ github.event.workflow_run.head_sha || inputs.fork_tag || inputs.branch }}
           fetch-depth: 0
           allow-unsafe-pr-checkout: true
 
@@ -95,12 +98,24 @@ jobs:
             echo "BRANCH=$BRANCH" >> "$GITHUB_ENV"
           fi
 
-          FORK_VERSION="${{ inputs.fork_version }}"
-          if [ -z "$FORK_VERSION" ]; then
-            TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0.0")
-            FORK_VERSION="${TAG#v}"
+          # Nearest upstream tag: 4-part versions only (fork tags have 5 parts, legacy fork tags have a -N suffix)
+          if ! UPSTREAM_TAG=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*' --exclude 'v*.*.*.*.*'); then
+            echo "::error::Could not find an upstream release tag"
+            exit 1
           fi
-          UPSTREAM_VERSION="${FORK_VERSION%%-*}"
+          # Upstream sometimes puts several version tags on one commit; the highest is the published release
+          UPSTREAM_TAG=$(git tag --points-at "$UPSTREAM_TAG" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          UPSTREAM_VERSION="${UPSTREAM_TAG#v}"
+
+          FORK_VERSION=""
+          if [ "$IS_PR" != "true" ]; then
+            FORK_TAG="${{ inputs.fork_tag }}"
+            if [ -z "$FORK_TAG" ] && ! FORK_TAG=$(git describe --tags --abbrev=0 --match 'v*.*.*.*.*' --exclude '*-*'); then
+              echo "::error::No fork release tag found"
+              exit 1
+            fi
+            FORK_VERSION="${FORK_TAG#v}"
+          fi
 
           FRAMEWORK=$(git grep -h -m 1 "<TargetFrameworks>" src/NzbDrone.Core/ | sed -e 's/.*<TargetFrameworks>\(.*\)<\/TargetFrameworks>.*/\1/')
 
@@ -109,10 +124,10 @@ jobs:
           echo "FRAMEWORK=$FRAMEWORK" >> "$GITHUB_ENV"
 
       - name: Set up Node.js (Volta)
-        uses: volta-cli/action@v4
+        uses: volta-cli/action@v5
 
       - name: Set up .NET Core
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
 
@@ -134,10 +149,10 @@ jobs:
         run: echo "BUILD_DATE=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -145,7 +160,7 @@ jobs:
 
       - name: Docker metadata (Tags & Labels)
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.IMAGE_NAME }}
           tags: |
@@ -155,7 +170,7 @@ jobs:
             type=raw,value=${{ env.BRANCH }},enable=${{ env.IS_PR != 'true' }}
 
       - name: Build and push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: Dockerfile

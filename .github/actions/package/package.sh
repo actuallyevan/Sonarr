@@ -5,16 +5,17 @@ artifactsFolder=_artifacts
 uiFolder="$outputFolder/UI"
 framework="${FRAMEWORK:=net6.0}"
 
-mkdir -p $artifactsFolder
+rm -rf $artifactsFolder
+mkdir $artifactsFolder
 
-for runtime in $artifactsFolder/*
+for runtime in _output/*
 do
   name="${runtime##*/}"
   folderName="$runtime/$framework"
   sonarrFolder="$folderName/Sonarr"
   archiveName="Sonarr.$BRANCH.$SONARR_VERSION.$name"
 
-  if [ ! -d "$sonarrFolder" ]; then
+  if [[ "$name" == 'UI' ]]; then
     continue
   fi
     
