@@ -1,11 +1,17 @@
 name: Cleanup PR Docker Image
 
+# Runs after each sync, on pushes and on demand (pull_request_target is blocked on public repos)
 on:
-  pull_request_target:
-    types: [closed]
+  workflow_run:
+    workflows: ["Sync Official Sonarr Release"]
+    types: [completed]
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   packages: write
+  pull-requests: read
 
 concurrency:
   group: cleanup-ghcr-${{ github.event.repository.name }}
@@ -14,8 +20,20 @@ jobs:
   cleanup:
     runs-on: ubuntu-latest
     steps:
-      - name: Delete PR image
+      - name: List Open PRs
+        id: open_prs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAGS=$(gh pr list --state open --limit 1000 --json number --jq '[.[] | "pr-\(.number)"] | join(",")')
+          echo "Keeping images of open PRs: ${TAGS:-none}"
+          echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
+
+      - name: Delete Images of Closed PRs
         uses: dataaxiom/ghcr-cleanup-action@v1
         with:
           package: sonarr
-          delete-tags: pr-${{ github.event.pull_request.number }}
+          delete-tags: pr-*
+          exclude-tags: ${{ steps.open_prs.outputs.tags }}
