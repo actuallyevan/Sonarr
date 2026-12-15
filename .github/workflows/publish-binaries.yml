@@ -147,6 +147,19 @@ jobs:
           pattern: release_*
           merge-multiple: true
 
+      # GitHub can't order fork tags (5-part, legacy -N, upstream tags alongside), so name the comparison base
+      - name: Find Previous Release
+        id: previous_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.backend.outputs.fork_tag }}
+        run: |
+          PREVIOUS=$(gh release list --exclude-drafts --limit 100 --json tagName,publishedAt \
+            --jq "[.[] | select(.tagName != \"$TAG\")] | sort_by(.publishedAt) | last | .tagName // empty")
+          echo "Previous release: ${PREVIOUS:-none}"
+          echo "tag=$PREVIOUS" >> "$GITHUB_OUTPUT"
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -155,6 +168,7 @@ jobs:
           body: |
             Based on upstream Sonarr [v${{ needs.backend.outputs.upstream_version }}](https://github.com/Sonarr/Sonarr/releases/tag/v${{ needs.backend.outputs.upstream_version }}).
           generate_release_notes: true
+          previous_tag: ${{ steps.previous_release.outputs.tag }}
           draft: false
           prerelease: false
           files: |
