@@ -129,9 +129,9 @@ namespace Sonarr.Api.V3.History
         }
 
         [HttpPost("failed/{id}")]
-        public object MarkAsFailed([FromRoute] int id)
+        public object MarkAsFailed([FromRoute] int id, [FromQuery] bool skipRedownload = false)
         {
-            _failedDownloadService.MarkAsFailed(id);
+            _failedDownloadService.MarkAsFailed(id, skipRedownload);
             return new { };
         }
     }
